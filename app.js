@@ -728,4 +728,12 @@ Promise.all([getJSON('questions.json'), getJSON('glossary.json').catch(function 
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+  // пришла новая версия — перезагрузить один раз, чтобы обновление было видно сразу (не при первой установке)
+  if (navigator.serviceWorker.controller) {
+    var reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (reloaded || location.hash.indexOf('#/ticket') === 0) return; // билет не прерываем
+      reloaded = true; location.reload();
+    });
+  }
 }
