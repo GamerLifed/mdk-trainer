@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru" data-theme="white">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>МДК 02.02 — тренажёр</title>
+<meta name="description" content="Тренажёр к экзамену по МДК 02.02: билеты по 50 вопросов, тренировка, разбор ошибок. Работает без интернета.">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="МДК 02.02">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<script>
+  // Тема до отрисовки, чтобы не мигало
+  (function () {
+    var t = null;
+    try { t = JSON.parse(localStorage.getItem('mdk.theme')); } catch (e) {}
+    if (['white', 'book', 'dark', 'night'].indexOf(t) < 0) t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'white';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app" aria-live="polite"><p class="loading">Загрузка…</p></main>
+<script src="app.js"></script>
+</body>
+</html>
