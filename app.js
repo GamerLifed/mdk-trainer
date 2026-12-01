@@ -11,8 +11,9 @@ var THEMES = [
 ];
 
 var Q = [];          // вопросы из questions.json
+var G = [], GBY = {}, gmatch = null;   // словарь, словарь по id, поиск терминов в тексте
 var app = document.getElementById('app');
-var ui = { select: false, chosen: {}, query: '', openId: null };
+var ui = { select: false, chosen: {}, query: '', gquery: '', openId: null };
 
 /* ---------- хранилище ---------- */
 function load(key, def) {
@@ -68,6 +69,81 @@ function plural(n, one, few, many) {
   return many;
 }
 function norm(s) { return s.toLowerCase().replace(/ё/g, 'е'); }
+
+/* Текст → HTML: термины словаря становятся ссылками, найденное при поиске подсвечивается.
+   opt.terms — ставить ссылки; opt.hl — массив нормализованных слов для подсветки; opt.except — id термина без ссылки */
+function findMarks(text, terms) {
+  var n = norm(text), marks = [];
+  terms.forEach(function (t) {
+    var i = 0;
+    while (t && (i = n.indexOf(t, i)) !== -1) { marks.push([i, i + t.length]); i += t.length; }
+  });
+  return marks;
+}
+var gcache = {};
+function gfind(text) { return gcache[text] || (gcache[text] = gmatch(text)); }
+function rich(text, opt) {
+  opt = opt || {};
+  var spans = opt.terms && gmatch ? gfind(text).filter(function (s) { return G[s.idx].id !== opt.except; }) : [];
+  var marks = opt.hl && opt.hl.length ? findMarks(text, opt.hl) : [];
+  if (!spans.length && !marks.length) return esc(text);
+  var cuts = [0, text.length];
+  spans.forEach(function (s) { cuts.push(s.start, s.end); });
+  marks.forEach(function (m) { cuts.push(m[0], m[1]); });
+  cuts = cuts.filter(function (v, i, a) { return a.indexOf(v) === i; }).sort(function (a, b) { return a - b; });
+  var out = '', open = null;
+  for (var k = 0; k < cuts.length - 1; k++) {
+    var a = cuts[k], b = cuts[k + 1];
+    var sp = null;
+    for (var j = 0; j < spans.length; j++) if (spans[j].start <= a && spans[j].end >= b) { sp = spans[j]; break; }
+    if (open && open !== sp) { out += '</span>'; open = null; }
+    if (sp && open !== sp) {
+      out += '<span class="term" role="button" tabindex="0" data-term="' + G[sp.idx].id + '">';
+      open = sp;
+    }
+    var seg = esc(text.slice(a, b));
+    var marked = marks.some(function (m) { return m[0] <= a && m[1] >= b; });
+    out += marked ? '<mark>' + seg + '</mark>' : seg;
+  }
+  if (open) out += '</span>';
+  return out;
+}
+
+/* ---------- карточка термина (снизу экрана) ---------- */
+function imgHtml(e, cls) {
+  if (!e.img) return '';
+  return '<figure class="' + cls + '"><img src="' + esc(e.img.src) + '" alt="' + esc(e.t) + '" loading="lazy" decoding="async">' +
+    '<figcaption>' + esc(e.img.author) + ', <a href="' + esc(e.img.page) + '" target="_blank" rel="noopener">' + esc(e.img.license) + '</a>, Wikimedia Commons</figcaption></figure>';
+}
+function closeTerm() { var s = document.querySelector('.term-sheet'); if (s) s.remove(); }
+function openTerm(id) {
+  var e = GBY[id]; if (!e) return;
+  closeTerm();
+  var back = document.createElement('div');
+  back.className = 'sheet-back term-sheet';
+  back.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-label="' + esc(e.t) + '">' +
+    '<div class="sheet-head"><h3>' + esc(e.t) + '</h3><button class="icon-btn" data-close aria-label="Закрыть">✕</button></div>' +
+    '<div class="sheet-body">' + imgHtml(e, 'g-img') + '<p class="g-def">' + rich(e.d, { terms: true, except: e.id }) + '</p></div>' +
+    '<button class="btn" data-open-g>Открыть в словаре</button></div>';
+  document.body.appendChild(back);
+  back.addEventListener('click', function (ev) {
+    if (ev.target === back || ev.target.closest('[data-close]')) return back.remove();
+    if (ev.target.closest('[data-open-g]')) { back.remove(); go('#/glossary/' + e.id); }
+  });
+  var c = back.querySelector('[data-close]'); if (c) c.focus();
+}
+// ссылки-термины работают на любом экране; перехватываем раньше обработчиков экранов
+document.addEventListener('click', function (ev) {
+  var t = ev.target.closest && ev.target.closest('[data-term]');
+  if (!t) return;
+  ev.preventDefault(); ev.stopPropagation();
+  openTerm(t.dataset.term);
+}, true);
+document.addEventListener('keydown', function (ev) {
+  if (ev.key === 'Escape') closeTerm();
+  var t = ev.target.closest && ev.target.closest('[data-term]');
+  if (t && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); openTerm(t.dataset.term); }
+});
 function q(n) { return Q[n - 1]; }
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 
@@ -113,23 +189,57 @@ function openThemes() {
 function getTicket() { return load('mdk.current', null); }
 function setTicket(t) { save('mdk.current', t); }
 
-function newTicket(from, to) {
+/* Статистика по вопросам для «Работы над ошибками»: { n: { w: сколько раз ошибались, s: верно подряд } }.
+   Вопрос в работе, пока w > 0 и s < 2. */
+var REVIEW_DONE = 2;
+function getStats() {
+  var st = load('mdk.stats', null);
+  if (st && typeof st === 'object') return st;
+  // первый запуск новой версии: собрать из истории попыток (старые сначала)
+  st = {};
+  attempts().slice().reverse().forEach(function (a) {
+    a.wrong.forEach(function (w) { var x = st[w.n] || (st[w.n] = { w: 0, s: 0 }); x.w++; x.s = 0; });
+  });
+  save('mdk.stats', st);
+  return st;
+}
+function reviewPool() {
+  var st = getStats();
+  return Object.keys(st).filter(function (n) { return st[n].w > 0 && st[n].s < REVIEW_DONE && q(+n); }).map(Number);
+}
+function updateStats(items) {
+  var st = getStats();
+  items.forEach(function (i) {
+    var x = st[i.n];
+    if (i.pick === q(i.n).c) { if (x) x.s++; }
+    else { x = x || (st[i.n] = { w: 0, s: 0 }); x.w++; x.s = 0; }
+  });
+  save('mdk.stats', st);
+}
+
+function startTicket(nums, meta) {
   var cur = getTicket();
   if (cur && cur.items.some(function (i) { return i.pick != null; }) &&
       !confirm('Начать новый билет? Незаконченный билет будет сброшен.')) return;
-  var pool = shuffle(range(from, to)).slice(0, TICKET);
   var t = {
     id: Date.now().toString(36),
     mode: settings.mode,
-    src: from === 1 && to === TOTAL ? 'all' : 'range',
-    range: [from, to],
+    kind: meta.kind, src: meta.src, range: meta.range,
     idx: 0,
-    items: pool.map(function (n) {
+    items: shuffle(nums).slice(0, TICKET).map(function (n) {
       return { n: n, order: shuffle(range(0, q(n).a.length - 1)), pick: null };
     })
   };
   setTicket(t);
   go('#/ticket');
+}
+function newTicket(from, to) {
+  startTicket(range(from, to), { kind: 'exam', src: from === 1 && to === TOTAL ? 'all' : 'range', range: [from, to] });
+}
+function newReviewTicket() {
+  var pool = reviewPool();
+  if (!pool.length) { alert('Вопросов для работы над ошибками нет — все ошибки исправлены.'); return go('#/'); }
+  startTicket(pool, { kind: 'review', src: 'review', range: null });
 }
 
 function renderTicket() {
@@ -152,7 +262,9 @@ function renderTicket() {
       if (oi === item.c) cls += ' ok';
       else if (oi === it.pick) cls += ' bad';
     } else if (oi === it.pick) cls += ' picked';
-    return '<button class="' + cls + '" data-pick="' + oi + '"' + (locked ? ' disabled' : '') + '>' +
+    // после ответа в тренировке вариант — не кнопка: в нём появляются ссылки на словарь
+    if (locked) return '<div class="' + cls + '"><span class="l">' + LETTERS[k] + '</span><span class="t">' + rich(item.a[oi], { terms: true }) + '</span></div>';
+    return '<button class="' + cls + '" data-pick="' + oi + '">' +
       '<span class="l">' + LETTERS[k] + '</span><span class="t">' + esc(item.a[oi]) + '</span></button>';
   }).join('');
 
@@ -164,12 +276,13 @@ function renderTicket() {
     '<div class="t-bar">' +
       '<button class="icon-btn" data-act="exit" aria-label="В меню">' + ICON.back + '</button>' +
       '<div class="t-count">Вопрос ' + (t.idx + 1) + ' из ' + t.items.length +
-        '<small>' + (train ? 'Тренировка' : 'Экзамен') + ' · отвечено ' + answered + '</small></div>' +
+        '<small>' + (t.kind === 'review' ? 'Работа над ошибками' : train ? 'Тренировка' : 'Экзамен') + ' · отвечено ' + answered + '</small></div>' +
       '<button class="btn btn-ghost" data-act="finish">Завершить</button>' +
     '</div>' +
     '<nav class="sheet-grid" aria-label="Вопросы билета">' + cells + '</nav>' +
     '<p class="q-num">Вопрос № ' + item.n + ' из оценочных материалов</p>' +
-    '<h2 class="q-text">' + esc(item.q) + '</h2>' +
+    '<h2 class="q-text">' + (locked ? rich(item.q, { terms: true }) : esc(item.q)) + '</h2>' +
+    (locked && item.q && gmatch && gmatch(item.q + ' ' + item.a.join(' ')).length ? '<p class="term-hint">Подчёркнутые слова — из словаря, нажмите, чтобы посмотреть.</p>' : '') +
     '<div class="opts">' + opts + '</div>' + verdict +
     '<div class="t-nav">' +
       '<button class="btn" data-act="prev"' + (t.idx === 0 ? ' disabled' : '') + '>Назад</button>' +
@@ -205,10 +318,12 @@ function finishTicket() {
     if (i.pick === q(i.n).c) score++;
     else wrong.push({ n: i.n, pick: i.pick });
   });
+  var review = t.kind === 'review';
   var at = {
-    id: t.id, date: new Date().toISOString(), mode: t.mode, src: t.src, range: t.range,
-    score: score, total: t.items.length, grade: grade(score), wrong: wrong
+    id: t.id, date: new Date().toISOString(), mode: t.mode, kind: review ? 'review' : 'exam', src: t.src, range: t.range,
+    score: score, total: t.items.length, grade: review ? null : grade(score), wrong: wrong
   };
+  updateStats(t.items);
   var list = attempts().filter(function (a) { return a.id !== at.id; });
   list.push(at);
   var ok = saveAttempts(list);
@@ -225,14 +340,21 @@ function mistakesHtml(at) {
     var item = q(w.n);
     var picked = w.pick == null
       ? '<div class="ans skip"><b>Ваш ответ:</b><span>не отвечен</span></div>'
-      : '<div class="ans bad"><b>Ваш ответ:</b><span>' + esc(item.a[w.pick]) + '</span></div>';
-    return '<div class="mistake"><p class="q-num">№ ' + item.n + '</p><p class="mq">' + esc(item.q) + '</p>' +
-      picked + '<div class="ans ok"><b>Верно:</b><span>' + esc(item.a[item.c]) + '</span></div></div>';
+      : '<div class="ans bad"><b>Ваш ответ:</b><span>' + rich(item.a[w.pick], { terms: true }) + '</span></div>';
+    return '<div class="mistake"><p class="q-num">№ ' + item.n + '</p><p class="mq">' + rich(item.q, { terms: true }) + '</p>' +
+      picked + '<div class="ans ok"><b>Верно:</b><span>' + rich(item.a[item.c], { terms: true }) + '</span></div></div>';
   }).join('');
 }
 function attemptLabel(at) {
+  var mode = at.mode === 'train' ? 'тренировка' : 'экзамен';
+  if (at.kind === 'review') return 'Работа над ошибками, ' + mode;
   return (at.mode === 'train' ? 'Тренировка' : 'Экзамен') + ', ' +
     (at.src === 'all' ? 'все вопросы' : 'вопросы ' + at.range[0] + '–' + at.range[1]);
+}
+// оценка 2–5 для билета из 50; для «Работы над ошибками» — процент
+function badge(at) {
+  if (at.grade) return '<span class="grade g' + at.grade + '">' + at.grade + '</span>';
+  return '<span class="grade pct">' + Math.round(at.score / at.total * 100) + '%</span>';
 }
 
 /* ---------- итог ---------- */
@@ -243,10 +365,10 @@ function renderResult(id) {
   var n = at.wrong.length;
   app.innerHTML =
     '<div class="bar"><button class="icon-btn" data-go="#/" aria-label="В меню">' + ICON.back + '</button><h2>Результат</h2></div>' +
-    '<section class="result-head">' +
-      '<div class="grade g' + at.grade + '">' + at.grade + '</div>' +
-      '<div class="score">' + at.score + ' из ' + at.total + ' — ' + gradeWord(at.grade) + '</div>' +
+    '<section class="result-head">' + badge(at) +
+      '<div class="score">' + at.score + ' из ' + at.total + (at.grade ? ' — ' + gradeWord(at.grade) : '') + '</div>' +
       '<p>' + attemptLabel(at) + '</p>' +
+      (at.kind === 'review' ? '<p>Осталось в работе над ошибками: ' + reviewPool().length + '. Вопрос уходит после ' + REVIEW_DONE + ' верных ответов подряд.</p>' : '') +
     '</section>' +
     '<h3 style="margin-bottom:6px">' + (n ? 'Ошибки: ' + n : 'Ошибок нет') + '</h3>' +
     mistakesHtml(at) +
@@ -259,7 +381,8 @@ function renderResult(id) {
     if (b.dataset.go) go(b.dataset.go);
     if (b.hasAttribute('data-again')) {
       settings.mode = at.mode;
-      newTicket(at.src === 'all' ? 1 : at.range[0], at.src === 'all' ? TOTAL : at.range[1]);
+      if (at.kind === 'review') newReviewTicket();
+      else newTicket(at.src === 'all' ? 1 : at.range[0], at.src === 'all' ? TOTAL : at.range[1]);
     }
   };
 }
@@ -273,8 +396,13 @@ function renderMenu() {
   if (cur) {
     var done = cur.items.filter(function (i) { return i.pick != null; }).length;
     cont = '<div class="menu-block"><button class="big-btn" data-act="continue"><strong>Продолжить билет</strong>' +
-      '<span>' + (cur.mode === 'train' ? 'Тренировка' : 'Экзамен') + ', отвечено ' + done + ' из ' + cur.items.length + '</span></button></div>';
+      '<span>' + (cur.kind === 'review' ? 'Работа над ошибками' : cur.mode === 'train' ? 'Тренировка' : 'Экзамен') + ', отвечено ' + done + ' из ' + cur.items.length + '</span></button></div>';
   }
+  var pool = reviewPool().length;
+  var reviewBtn = pool
+    ? '<div class="menu-block"><button class="big-btn review" data-act="review"><strong>Работа над ошибками</strong>' +
+      '<span>' + pool + ' ' + plural(pool, 'вопрос', 'вопроса', 'вопросов') + ' с ошибками · вопрос уходит после ' + REVIEW_DONE + ' верных ответов подряд</span></button></div>'
+    : '';
 
   var lastHtml = '';
   if (last) {
@@ -283,7 +411,7 @@ function renderMenu() {
       return '<li><b>№ ' + item.n + '.</b> ' + esc(item.q) + '</li>';
     }).join('');
     lastHtml = '<section class="last"><h3>Последняя попытка · ' + fmtDate(last.date) + '</h3>' +
-      '<div class="last-score"><span class="grade g' + last.grade + '">' + last.grade + '</span>' +
+      '<div class="last-score">' + badge(last) +
       '<span><b>' + last.score + ' из ' + last.total + '</b><br><span class="muted">' +
       (last.wrong.length ? last.wrong.length + ' ' + plural(last.wrong.length, 'ошибка', 'ошибки', 'ошибок') : 'без ошибок') +
       '</span></span></div>' +
@@ -298,7 +426,7 @@ function renderMenu() {
       '<button class="icon-btn" data-act="theme" aria-label="Тема оформления">' + ICON.theme + '</button></header>' +
     cont +
     '<div class="menu-block"><button class="big-btn primary" data-act="all"><strong>Экзаменационный билет</strong>' +
-      '<span>50 случайных из всех 356 вопросов</span></button></div>' +
+      '<span>50 случайных из всех 356 вопросов</span></button></div>' + reviewBtn +
     '<div class="menu-block range-card">' +
       '<div class="range-head"><strong>Билет из выбранных вопросов</strong><span class="muted" id="span"></span></div>' +
       '<div class="dual"><div class="track"></div><div class="fill" id="fill"></div>' +
@@ -316,7 +444,9 @@ function renderMenu() {
       '<button class="big-btn" data-go="#/materials"><strong>Оценочные материалы</strong><span>все ответы, поиск</span></button>' +
       '<button class="big-btn" data-go="#/errors"><strong>Ошибки</strong><span>' +
         (list.length ? list.length + ' ' + plural(list.length, 'попытка', 'попытки', 'попыток') : 'пока пусто') + '</span></button>' +
-    '</div>' + lastHtml;
+    '</div>' + lastHtml +
+    '<div class="menu-block dict-block"><button class="big-btn" data-go="#/glossary"><strong>Словарь</strong>' +
+      '<span>' + G.length + ' ' + plural(G.length, 'термин', 'термина', 'терминов') + ' с определениями' + (G.some(function (e) { return e.img; }) ? ' и иллюстрациями' : '') + '</span></button></div>';
 
   var rA = document.getElementById('rA'), rB = document.getElementById('rB');
   var nA = document.getElementById('nA'), nB = document.getElementById('nB');
@@ -372,6 +502,7 @@ function renderMenu() {
     if (act === 'all') newTicket(1, TOTAL);
     if (act === 'range') newTicket(+rA.value, +rB.value);
     if (act === 'continue') go('#/ticket');
+    if (act === 'review') newReviewTicket();
   };
 }
 
@@ -383,27 +514,8 @@ function renderMaterials() {
     '<small id="found"></small></div><div id="list"></div>';
   var input = document.getElementById('s'), listEl = document.getElementById('list');
 
-  function hl(text, terms) {
-    var s = esc(text);
-    if (!terms.length) return s;
-    // подсветка без учёта регистра и ё/е: ищем в нормализованной строке, режем исходную
-    var src = text, n = norm(src), marks = [];
-    terms.forEach(function (t) {
-      var i = 0;
-      while ((i = n.indexOf(t, i)) !== -1) { marks.push([i, i + t.length]); i += t.length; }
-    });
-    if (!marks.length) return s;
-    marks.sort(function (a, b) { return a[0] - b[0]; });
-    var out = '', pos = 0;
-    marks.forEach(function (m) {
-      if (m[0] < pos) return;
-      out += esc(src.slice(pos, m[0])) + '<mark>' + esc(src.slice(m[0], m[1])) + '</mark>';
-      pos = m[1];
-    });
-    return out + esc(src.slice(pos));
-  }
-
   function draw() {
+    if (!document.body.contains(input)) return; // экран уже закрыт
     var raw = input.value.trim(); ui.query = input.value;
     var res = Q, terms = [];
     if (/^\d+$/.test(raw)) {
@@ -419,9 +531,9 @@ function renderMaterials() {
       ? (res.length ? 'Найдено: ' + res.length : 'Ничего не найдено. Попробуйте другое слово или номер от 1 до 356.')
       : 'Всего вопросов: ' + Q.length;
     listEl.innerHTML = res.map(function (x) {
-      return '<article class="mat"><p class="q-num">№ ' + x.n + '</p><p class="mq">' + hl(x.q, terms) + '</p><ol>' +
+      return '<article class="mat"><p class="q-num">№ ' + x.n + '</p><p class="mq">' + rich(x.q, { terms: true, hl: terms }) + '</p><ol>' +
         x.a.map(function (a, i) {
-          return '<li' + (i === x.c ? ' class="right"' : '') + '><span>' + LETTERS[i] + ')</span>' + hl(a, terms) + '</li>';
+          return '<li' + (i === x.c ? ' class="right"' : '') + '><span class="lt">' + LETTERS[i] + ')</span>' + rich(a, { terms: true, hl: terms }) + '</li>';
         }).join('') + '</ol></article>';
     }).join('');
   }
@@ -445,10 +557,10 @@ function renderErrors(openId) {
       '<button class="btn btn-primary" data-go="#/">Пройти билет</button></div>';
   } else {
     var blocks = list.map(function (at) {
-      var meta = '<span class="grade g' + at.grade + '">' + at.grade + '</span>' +
+      var meta = badge(at) +
         '<span class="meta"><b>' + fmtDate(at.date) + '</b><span>' + at.score + ' из ' + at.total + ' · ' +
         (at.wrong.length ? at.wrong.length + ' ' + plural(at.wrong.length, 'ошибка', 'ошибки', 'ошибок') : '<span class="tag-clean">без ошибок</span>') +
-        ' · ' + (at.mode === 'train' ? 'тренировка' : 'экзамен') + '</span></span>';
+        ' · ' + (at.kind === 'review' ? 'работа над ошибками' : at.mode === 'train' ? 'тренировка' : 'экзамен') + '</span></span>';
       if (sel) {
         var on = !!ui.chosen[at.id];
         return '<div class="attempt' + (on ? ' sel' : '') + '"><label class="attempt-row">' +
@@ -500,25 +612,115 @@ function renderErrors(openId) {
   };
 }
 
+/* ---------- словарь ---------- */
+var GLOSS_NOTE = 'Определения составлены не по оценочным материалам преподавателя — сверяйте их с учебником.';
+function firstLetter(t) { return t.charAt(0).toUpperCase().replace('Ё', 'Е'); }
+
+function renderGlossary() {
+  app.innerHTML =
+    '<div class="bar"><button class="icon-btn" data-go="#/" aria-label="В меню">' + ICON.back + '</button><h2>Словарь</h2></div>' +
+    '<p class="g-note">' + GLOSS_NOTE + '</p>' +
+    '<div class="search"><input type="search" id="gs" placeholder="Поиск по терминам и определениям" value="' + esc(ui.gquery) + '" autocomplete="off">' +
+    '<nav class="abc" id="abc" aria-label="Алфавит"></nav><small id="gfound"></small></div><div id="glist"></div>';
+  var input = document.getElementById('gs');
+
+  function draw() {
+    if (!document.body.contains(input)) return; // экран уже закрыт
+    var raw = input.value.trim(); ui.gquery = input.value;
+    var terms = raw ? norm(raw).split(/\s+/).filter(Boolean) : [];
+    var res = !terms.length ? G : G.filter(function (e) {
+      var hay = norm(e.t + ' ' + e.d);
+      return terms.every(function (t) { return hay.indexOf(t) !== -1; });
+    });
+    // в начале — те, где совпало название
+    if (terms.length) res = res.slice().sort(function (a, b) {
+      var x = terms.every(function (t) { return norm(a.t).indexOf(t) !== -1; }) ? 0 : 1;
+      var y = terms.every(function (t) { return norm(b.t).indexOf(t) !== -1; }) ? 0 : 1;
+      return x - y;
+    });
+    document.getElementById('gfound').textContent = raw
+      ? (res.length ? 'Найдено: ' + res.length : 'Ничего не найдено. Попробуйте начало слова, например «гангр».')
+      : 'Терминов: ' + G.length + (G.some(function (e) { return e.img; }) ? ' · с иллюстрациями: ' + G.filter(function (e) { return e.img; }).length : '');
+    var letters = [], html = '', cur = '';
+    res.forEach(function (e) {
+      var L = firstLetter(e.t);
+      if (!terms.length && L !== cur) {
+        cur = L; letters.push(L);
+        html += '<h3 class="g-letter" id="L-' + L + '">' + L + '</h3>';
+      }
+      html += '<article class="g-item">' +
+        (e.img ? '<img class="g-thumb" src="' + esc(e.img.src) + '" alt="" loading="lazy" decoding="async">' : '') +
+        '<div><button class="g-title" data-g="' + e.id + '">' + rich(e.t, { hl: terms }) + '</button>' +
+        '<p class="g-def">' + rich(e.d, { terms: true, except: e.id, hl: terms }) + '</p></div></article>';
+    });
+    document.getElementById('glist').innerHTML = html;
+    document.getElementById('abc').innerHTML = letters.map(function (L) {
+      return '<button data-l="' + L + '">' + L + '</button>';
+    }).join('');
+  }
+  var timer;
+  input.oninput = function () { clearTimeout(timer); timer = setTimeout(draw, 120); };
+  draw();
+
+  app.onclick = function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.go) return go(b.dataset.go);
+    if (b.dataset.g) { ui.gscroll = window.scrollY; return go('#/glossary/' + b.dataset.g); }
+    if (b.dataset.l) {
+      var el = document.getElementById('L-' + b.dataset.l);
+      if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - document.querySelector('.search').offsetHeight - 8);
+    }
+  };
+}
+
+function renderTerm(id) {
+  var e = GBY[id];
+  if (!e) return go('#/glossary');
+  app.innerHTML =
+    '<div class="bar"><button class="icon-btn" data-go="#/glossary" aria-label="К словарю">' + ICON.back + '</button><h2>Словарь</h2></div>' +
+    '<article class="g-page"><h1 class="g-page-title">' + esc(e.t) + '</h1>' +
+    imgHtml(e, 'g-img big') +
+    '<p class="g-def big">' + rich(e.d, { terms: true, except: e.id }) + '</p>' +
+    '<h3 class="g-sub">Встречается в ' + e.q.length + ' ' + plural(e.q.length, 'вопросе', 'вопросах', 'вопросах') + '</h3>' +
+    '<div class="g-qs">' + e.q.map(function (n) { return '<button data-q="' + n + '">№ ' + n + '</button>'; }).join('') + '</div>' +
+    '<p class="g-note">' + GLOSS_NOTE + '</p></article>';
+  app.onclick = function (ev) {
+    var b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.go) return go(b.dataset.go);
+    if (b.dataset.q) { ui.query = b.dataset.q; go('#/materials'); }
+  };
+}
+
 /* ---------- роутер ---------- */
 function render() {
   app.onclick = null; app.onchange = null;
+  closeTerm();
   var h = location.hash.replace(/^#\/?/, '').split('/');
   if (h[0] !== 'errors') { ui.select = false; ui.chosen = {}; }
+  // вернуться в список словаря на то же место, откуда открыли термин
+  var keep = h[0] === 'glossary' && !h[1] ? ui.gscroll : 0;
+  ui.gscroll = h[0] === 'glossary' && h[1] ? ui.gscroll : 0;
   switch (h[0]) {
     case 'ticket': renderTicket(); break;
     case 'result': renderResult(h[1]); break;
     case 'materials': renderMaterials(); break;
     case 'errors': renderErrors(h[1]); break;
+    case 'glossary': h[1] ? renderTerm(decodeURIComponent(h[1])) : renderGlossary(); break;
     default: renderMenu();
   }
-  if (h[0] !== 'errors' || !h[1]) window.scrollTo(0, 0);
+  if (keep) window.scrollTo(0, keep);
+  else if (h[0] !== 'errors' || !h[1]) window.scrollTo(0, 0);
 }
 
 applyTheme(currentTheme());
-fetch('questions.json')
-  .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-  .then(function (data) { Q = data; window.addEventListener('hashchange', render); render(); })
+function getJSON(url) { return fetch(url).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); }); }
+Promise.all([getJSON('questions.json'), getJSON('glossary.json').catch(function () { return []; })])
+  .then(function (res) {
+    Q = res[0]; G = res[1];
+    G.forEach(function (e) { GBY[e.id] = e; });
+    if (G.length && typeof makeGlossMatcher === 'function') gmatch = makeGlossMatcher(G);
+    window.addEventListener('hashchange', render); render();
+  })
   .catch(function () {
     app.innerHTML = '<div class="empty"><p>Не удалось загрузить вопросы. Откройте приложение один раз с интернетом — дальше оно будет работать без него.</p>' +
       '<button class="btn btn-primary" onclick="location.reload()">Обновить</button></div>';

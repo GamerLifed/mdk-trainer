@@ -1,7 +1,19 @@
-// Офлайн-кэш. При изменении файлов приложения — увеличить VERSION.
-var VERSION = 'mdk-v1';
-var FILES = ['./', 'index.html', 'style.css', 'app.js', 'questions.json', 'manifest.webmanifest',
-  'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+// Сгенерировано tools/build_sw.mjs — руками не править.
+var VERSION = 'mdk-f9e85bc4cd';
+var FILES = [
+ "./",
+ "app.js",
+ "glossary.json",
+ "glossmatch.js",
+ "icons/apple-touch-icon.png",
+ "icons/icon-192.png",
+ "icons/icon-512.png",
+ "icons/icon.svg",
+ "index.html",
+ "manifest.webmanifest",
+ "questions.json",
+ "style.css"
+];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
