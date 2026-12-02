@@ -112,9 +112,23 @@ function rich(text, opt) {
 /* ---------- карточка термина (снизу экрана) ---------- */
 function imgHtml(e, cls) {
   if (!e.img) return '';
-  return '<figure class="' + cls + '"><img src="' + esc(e.img.src) + '" alt="' + esc(e.t) + '" loading="lazy" decoding="async">' +
-    '<figcaption>' + esc(e.img.author) + ', <a href="' + esc(e.img.page) + '" target="_blank" rel="noopener">' + esc(e.img.license) + '</a>, Wikimedia Commons</figcaption></figure>';
+  var credit = e.img.own
+    ? 'Схема тренажёра'
+    : esc(e.img.author) + ', <a href="' + esc(e.img.page) + '" target="_blank" rel="noopener">' + esc(e.img.license) + '</a>, Wikimedia Commons';
+  return '<figure class="' + cls + '"><img src="' + esc(e.img.src) + '" alt="' + esc(e.t) + '" loading="lazy" decoding="async" data-zoom role="button" tabindex="0" title="Увеличить">' +
+    '<figcaption>' + credit + ' · нажмите на картинку, чтобы увеличить</figcaption>' +
+    (e.img.note ? '<div class="g-img-note">' + e.img.note.split('\n').map(function (l) { return '<p>' + rich(l, { terms: true, except: e.id }) + '</p>'; }).join('') + '</div>' : '') +
+    '</figure>';
 }
+// картинка на весь экран: можно листать и увеличивать пальцами; нажатие — закрыть
+function openZoom(src, alt) {
+  var z = document.createElement('div');
+  z.className = 'zoom';
+  z.innerHTML = '<div class="zoom-scroll"><img src="' + esc(src) + '" alt="' + esc(alt) + '"></div><button class="zoom-close" aria-label="Закрыть">✕</button>';
+  document.body.appendChild(z);
+  z.addEventListener('click', function (ev) { if (!ev.target.closest('.zoom-scroll img') || ev.target.closest('.zoom-close')) z.remove(); else z.classList.toggle('big'); });
+}
+function closeZoom() { var z = document.querySelector('.zoom'); if (z) { z.remove(); return true; } return false; }
 function closeTerm() { var s = document.querySelector('.term-sheet'); if (s) s.remove(); }
 function openTerm(id) {
   var e = GBY[id]; if (!e) return;
@@ -134,13 +148,17 @@ function openTerm(id) {
 }
 // ссылки-термины работают на любом экране; перехватываем раньше обработчиков экранов
 document.addEventListener('click', function (ev) {
+  var z = ev.target.closest && ev.target.closest('img[data-zoom]');
+  if (z) { ev.preventDefault(); ev.stopPropagation(); return openZoom(z.getAttribute('src'), z.alt); }
   var t = ev.target.closest && ev.target.closest('[data-term]');
   if (!t) return;
   ev.preventDefault(); ev.stopPropagation();
   openTerm(t.dataset.term);
 }, true);
 document.addEventListener('keydown', function (ev) {
-  if (ev.key === 'Escape') closeTerm();
+  if (ev.key === 'Escape') { if (!closeZoom()) closeTerm(); }
+  var zi = ev.target.closest && ev.target.closest('img[data-zoom]');
+  if (zi && ev.key === 'Enter') { ev.preventDefault(); openZoom(zi.getAttribute('src'), zi.alt); }
   var t = ev.target.closest && ev.target.closest('[data-term]');
   if (t && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); openTerm(t.dataset.term); }
 });
