@@ -1,5 +1,5 @@
 // Сгенерировано tools/build_sw.mjs — руками не править.
-var VERSION = 'mdk-c2aa4098af';
+var VERSION = 'mdk-e433ba0f30';
 var FILES = [
  "./",
  "app.js",
@@ -11,15 +11,12 @@ var FILES = [
  "icons/icon.svg",
  "img/s-агглютинация.svg",
  "img/s-аппендицит.svg",
- "img/s-атеросклероз.svg",
  "img/s-геморрой.svg",
  "img/s-грыжа.svg",
  "img/s-желчнокаменная-болезнь.svg",
- "img/s-колоноскопия.svg",
  "img/s-колосовидная-повязка.svg",
  "img/s-косыночная-повязка.svg",
  "img/s-лапароскопия.svg",
- "img/s-небулайзер.svg",
  "img/s-ожог.svg",
  "img/s-парапроктит.svg",
  "img/s-пневмоторакс.svg",

@@ -1,7 +1,7 @@
 'use strict';
 /* Тренажёр МДК 02.02 — одностраничное приложение без зависимостей */
 
-var TICKET = 50, TOTAL = 356, MIN_SPAN = 50;
+var TICKET = 50, TOTAL = 300, MIN_SPAN = 50; // в билетах колледжа только №1–300
 var LETTERS = ['а', 'б', 'в', 'г', 'д'];
 var THEMES = [
   { id: 'white', name: 'Белая', note: 'светлый фон', bg: '#FFFFFF', fg: '#12161B', bar: '#FFFFFF' },
@@ -30,11 +30,22 @@ var settings = {
   get range() {
     var r = load('mdk.range', [1, 100]);
     if (!Array.isArray(r) || r[1] - r[0] + 1 < MIN_SPAN) r = [1, 100];
+    // старый диапазон мог выходить за 300 — подрезаем
+    if (r[1] > TOTAL) r = [Math.max(1, Math.min(r[0], TOTAL - MIN_SPAN + 1)), TOTAL];
     return r;
   },
   set range(v) { save('mdk.range', v); }
 };
-function attempts() { var a = load('mdk.attempts', []); return Array.isArray(a) ? a : []; }
+// в старой истории могут быть ошибки в вопросах 301–356 — их не показываем
+function attempts() {
+  var a = load('mdk.attempts', []);
+  if (!Array.isArray(a)) return [];
+  return a.map(function (at) {
+    if (!at || !Array.isArray(at.wrong)) return at;
+    var w = at.wrong.filter(function (x) { return x.n >= 1 && x.n <= TOTAL; });
+    return w.length === at.wrong.length ? at : Object.assign({}, at, { wrong: w });
+  }).filter(function (at) { return at && Array.isArray(at.wrong); });
+}
 function saveAttempts(a) {
   a.sort(function (x, y) { return y.date < x.date ? -1 : y.date > x.date ? 1 : 0; });
   return save('mdk.attempts', a);
@@ -204,7 +215,12 @@ function openThemes() {
 }
 
 /* ---------- билет ---------- */
-function getTicket() { return load('mdk.current', null); }
+function getTicket() {
+  var t = load('mdk.current', null);
+  // незаконченный билет из старой версии с вопросами 301–356 — сбрасываем
+  if (t && (!Array.isArray(t.items) || t.items.some(function (i) { return !q(i.n); }))) { drop('mdk.current'); return null; }
+  return t;
+}
 function setTicket(t) { save('mdk.current', t); }
 
 /* Статистика по вопросам для «Работы над ошибками»: { n: { w: сколько раз ошибались, s: верно подряд } }.
@@ -444,7 +460,7 @@ function renderMenu() {
       '<button class="icon-btn" data-act="theme" aria-label="Тема оформления">' + ICON.theme + '</button></header>' +
     cont +
     '<div class="menu-block"><button class="big-btn primary" data-act="all"><strong>Экзаменационный билет</strong>' +
-      '<span>50 случайных из всех 356 вопросов</span></button></div>' + reviewBtn +
+      '<span>50 случайных из всех ' + TOTAL + ' вопросов</span></button></div>' + reviewBtn +
     '<div class="menu-block range-card">' +
       '<div class="range-head"><strong>Билет из выбранных вопросов</strong><span class="muted" id="span"></span></div>' +
       '<div class="dual"><div class="track"></div><div class="fill" id="fill"></div>' +
@@ -546,7 +562,7 @@ function renderMaterials() {
       });
     }
     document.getElementById('found').textContent = raw
-      ? (res.length ? 'Найдено: ' + res.length : 'Ничего не найдено. Попробуйте другое слово или номер от 1 до 356.')
+      ? (res.length ? 'Найдено: ' + res.length : 'Ничего не найдено. Попробуйте другое слово или номер от 1 до ' + TOTAL + '.')
       : 'Всего вопросов: ' + Q.length;
     listEl.innerHTML = res.map(function (x) {
       return '<article class="mat"><p class="q-num">№ ' + x.n + '</p><p class="mq">' + rich(x.q, { terms: true, hl: terms }) + '</p><ol>' +
