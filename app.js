@@ -34,7 +34,10 @@ var settings = {
     if (r[1] > TOTAL) r = [Math.max(1, Math.min(r[0], TOTAL - MIN_SPAN + 1)), TOTAL];
     return r;
   },
-  set range(v) { save('mdk.range', v); }
+  set range(v) { save('mdk.range', v); },
+  // билет из выбранных: false — 50 случайных из диапазона, true — все вопросы диапазона
+  get rangeAll() { return load('mdk.rangeAll', false) === true; },
+  set rangeAll(v) { save('mdk.rangeAll', !!v); }
 };
 // в старой истории могут быть ошибки в вопросах 301–356 — их не показываем
 function attempts() {
@@ -66,7 +69,11 @@ function shuffle(arr) {
   return a;
 }
 function range(a, b) { var r = []; for (var i = a; i <= b; i++) r.push(i); return r; }
-function grade(score) { return score >= 47 ? 5 : score >= 42 ? 4 : score >= 36 ? 3 : 2; }
+// шкала задана для 50 вопросов (47 / 42 / 36); для билета другой длины — те же доли: 94% / 84% / 72%
+function grade(score, total) {
+  total = total || TICKET;
+  return score * 50 >= 47 * total ? 5 : score * 50 >= 42 * total ? 4 : score * 50 >= 36 * total ? 3 : 2;
+}
 function gradeWord(g) { return { 5: 'отлично', 4: 'хорошо', 3: 'удовлетворительно', 2: 'не сдано' }[g]; }
 function fmtDate(iso) {
   var d = new Date(iso);
@@ -258,17 +265,19 @@ function startTicket(nums, meta) {
   var t = {
     id: Date.now().toString(36),
     mode: settings.mode,
-    kind: meta.kind, src: meta.src, range: meta.range,
+    kind: meta.kind, src: meta.src, range: meta.range, all: !!meta.all,
     idx: 0,
-    items: shuffle(nums).slice(0, TICKET).map(function (n) {
+    items: shuffle(nums).slice(0, meta.all ? nums.length : TICKET).map(function (n) {
       return { n: n, order: shuffle(range(0, q(n).a.length - 1)), pick: null };
     })
   };
+  ui.gridOpen = false;
   setTicket(t);
   go('#/ticket');
 }
-function newTicket(from, to) {
-  startTicket(range(from, to), { kind: 'exam', src: from === 1 && to === TOTAL ? 'all' : 'range', range: [from, to] });
+// all = true — в билет идут все вопросы диапазона (в случайном порядке), иначе 50 случайных
+function newTicket(from, to, all) {
+  startTicket(range(from, to), { kind: 'exam', src: !all && from === 1 && to === TOTAL ? 'all' : 'range', range: [from, to], all: !!all });
 }
 function newReviewTicket() {
   var pool = reviewPool();
@@ -313,7 +322,12 @@ function renderTicket() {
         '<small>' + (t.kind === 'review' ? 'Работа над ошибками' : train ? 'Тренировка' : 'Экзамен') + ' · отвечено ' + answered + '</small></div>' +
       '<button class="btn btn-ghost" data-act="finish">Завершить</button>' +
     '</div>' +
-    '<nav class="sheet-grid" aria-label="Вопросы билета">' + cells + '</nav>' +
+    // длинный билет (больше 50): сетка номеров свёрнута, сверху — полоса прогресса
+    (t.items.length > TICKET
+      ? '<div class="tprog" aria-hidden="true"><i style="width:' + (answered / t.items.length * 100).toFixed(1) + '%"></i></div>' +
+        '<details class="grid-wrap" id="gridWrap"' + (ui.gridOpen ? ' open' : '') + '><summary>Номера вопросов</summary>' +
+        '<nav class="sheet-grid" aria-label="Вопросы билета">' + cells + '</nav></details>'
+      : '<nav class="sheet-grid" aria-label="Вопросы билета">' + cells + '</nav>') +
     '<p class="q-num">Вопрос № ' + item.n + ' из оценочных материалов</p>' +
     '<h2 class="q-text">' + (locked ? rich(item.q, { terms: true }) : esc(item.q)) + '</h2>' +
     (locked && item.q && gmatch && gmatch(item.q + ' ' + item.a.join(' ')).length ? '<p class="term-hint">Подчёркнутые слова — из словаря, нажмите, чтобы посмотреть.</p>' : '') +
@@ -323,6 +337,9 @@ function renderTicket() {
       (last ? '<button class="btn btn-primary" data-act="finish">Завершить билет</button>'
             : '<button class="btn btn-primary" data-act="next">Далее</button>') +
     '</div>';
+
+  var gw = document.getElementById('gridWrap');
+  if (gw) gw.addEventListener('toggle', function () { ui.gridOpen = gw.open; });
 
   app.onclick = function (e) {
     var b = e.target.closest('button'); if (!b || b.disabled) return;
@@ -354,8 +371,8 @@ function finishTicket() {
   });
   var review = t.kind === 'review';
   var at = {
-    id: t.id, date: new Date().toISOString(), mode: t.mode, kind: review ? 'review' : 'exam', src: t.src, range: t.range,
-    score: score, total: t.items.length, grade: review ? null : grade(score), wrong: wrong
+    id: t.id, date: new Date().toISOString(), mode: t.mode, kind: review ? 'review' : 'exam', src: t.src, range: t.range, all: !!t.all,
+    score: score, total: t.items.length, grade: review ? null : grade(score, t.items.length), wrong: wrong
   };
   updateStats(t.items);
   var list = attempts().filter(function (a) { return a.id !== at.id; });
@@ -383,7 +400,9 @@ function attemptLabel(at) {
   var mode = at.mode === 'train' ? 'тренировка' : 'экзамен';
   if (at.kind === 'review') return 'Работа над ошибками, ' + mode;
   return (at.mode === 'train' ? 'Тренировка' : 'Экзамен') + ', ' +
-    (at.src === 'all' ? 'все вопросы' : 'вопросы ' + at.range[0] + '–' + at.range[1]);
+    (at.src === 'all' ? '50 из всех вопросов'
+      : at.all ? 'все вопросы ' + at.range[0] + '–' + at.range[1]
+      : '50 из вопросов ' + at.range[0] + '–' + at.range[1]);
 }
 // оценка 2–5 для билета из 50; для «Работы над ошибками» — процент
 function badge(at) {
@@ -416,7 +435,7 @@ function renderResult(id) {
     if (b.hasAttribute('data-again')) {
       settings.mode = at.mode;
       if (at.kind === 'review') newReviewTicket();
-      else newTicket(at.src === 'all' ? 1 : at.range[0], at.src === 'all' ? TOTAL : at.range[1]);
+      else newTicket(at.src === 'all' ? 1 : at.range[0], at.src === 'all' ? TOTAL : at.range[1], at.all);
     }
   };
 }
@@ -468,6 +487,9 @@ function renderMenu() {
         '<input type="range" id="rB" min="1" max="' + TOTAL + '" value="' + r[1] + '" aria-label="По вопрос"></div>' +
       '<div class="range-fields"><label for="nA">с</label><input class="num" id="nA" type="number" inputmode="numeric" min="1" max="' + TOTAL + '" value="' + r[0] + '">' +
         '<label for="nB">по</label><input class="num" id="nB" type="number" inputmode="numeric" min="1" max="' + TOTAL + '" value="' + r[1] + '"></div>' +
+      '<div class="seg seg-count" role="group" aria-label="Сколько вопросов в билете">' +
+        '<button data-rall="0" aria-pressed="' + !settings.rangeAll + '">50 случайных</button>' +
+        '<button data-rall="1" aria-pressed="' + settings.rangeAll + '">Все вопросы</button></div>' +
       '<button class="big-btn" data-act="range"><strong>Начать билет</strong><span id="rangeNote"></span></button>' +
     '</div>' +
     '<div class="menu-block"><div class="seg" role="group" aria-label="Режим">' +
@@ -491,7 +513,10 @@ function renderMenu() {
     fill.style.left = 'calc(14px + (100% - 28px) * ' + ((a - 1) / (TOTAL - 1)) + ')';
     fill.style.right = 'calc(14px + (100% - 28px) * ' + (1 - (b - 1) / (TOTAL - 1)) + ')';
     document.getElementById('span').textContent = (b - a + 1) + ' ' + plural(b - a + 1, 'вопрос', 'вопроса', 'вопросов');
-    document.getElementById('rangeNote').textContent = '50 случайных из вопросов ' + a + '–' + b;
+    var cnt = b - a + 1;
+    document.getElementById('rangeNote').textContent = settings.rangeAll
+      ? 'все ' + cnt + ' ' + plural(cnt, 'вопрос', 'вопроса', 'вопросов') + ' (' + a + '–' + b + ') в случайном порядке'
+      : '50 случайных из вопросов ' + a + '–' + b;
     settings.range = [a, b];
   }
   function fromSlider(which) {
@@ -531,10 +556,15 @@ function renderMenu() {
       app.querySelectorAll('[data-mode]').forEach(function (x) { x.setAttribute('aria-pressed', x === b); });
       modeNote(); return;
     }
+    if (b.dataset.rall != null) {
+      settings.rangeAll = b.dataset.rall === '1';
+      app.querySelectorAll('[data-rall]').forEach(function (x) { x.setAttribute('aria-pressed', x === b); });
+      paint(); return;
+    }
     var act = b.dataset.act;
     if (act === 'theme') openThemes();
-    if (act === 'all') newTicket(1, TOTAL);
-    if (act === 'range') newTicket(+rA.value, +rB.value);
+    if (act === 'all') newTicket(1, TOTAL, false);
+    if (act === 'range') newTicket(+rA.value, +rB.value, settings.rangeAll);
     if (act === 'continue') go('#/ticket');
     if (act === 'review') newReviewTicket();
   };

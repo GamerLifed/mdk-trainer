@@ -1,5 +1,5 @@
 // Сгенерировано tools/build_sw.mjs — руками не править.
-var VERSION = 'mdk-e433ba0f30';
+var VERSION = 'mdk-56c1f8f315';
 var FILES = [
  "./",
  "app.js",

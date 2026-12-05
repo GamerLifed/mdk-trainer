@@ -294,3 +294,16 @@ mark { background: var(--accent-soft); color: inherit; border-radius: 3px; paddi
 .g-img-note { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 10px 10px 0; font-size: .95rem; line-height: 1.5; }
 .g-img-note p { margin: 0 0 6px; }
 .g-img-note p:last-child { margin-bottom: 0; }
+
+/* билет из выбранных: сколько вопросов */
+.seg-count { margin-top: 12px; }
+.seg-count button { font-size: .95rem; }
+/* длинный билет: прогресс и свёрнутая сетка номеров */
+.tprog { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-bottom: 10px; }
+.tprog i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.grid-wrap { margin-bottom: 18px; }
+.grid-wrap > summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; color: var(--muted); font-weight: 600; font-size: .92rem; list-style: none; }
+.grid-wrap > summary::-webkit-details-marker { display: none; }
+.grid-wrap > summary::after { content: '▾'; margin-left: 6px; transition: transform .2s; }
+.grid-wrap[open] > summary::after { transform: rotate(180deg); }
+.grid-wrap .sheet-grid { margin: 6px 0 0; max-height: 46vh; overflow-y: auto; padding: 3px; }
